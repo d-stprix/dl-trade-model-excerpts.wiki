@@ -1,0 +1,57 @@
+Numerous models with various combinations of hyperparameters were trained to discover portions of the hyperparameter space that generalize well to the validation set. Due to the unpredictable nature of the dataset and complexities in the loss landscape, this is akin to finding a needle in a haystack. Keras’ Bayesian Optimization tuner would likely continue for months or years on this task. This chapter provides an overview of the measures taken to expedite this process and train each model as swiftly as possible. 
+
+## Hardware
+
+The first step in any deep learning project is obtaining hardware that is powerful enough; with the most important device being the GPU.  Modern GPUs boast thousands of cores capable of executing numerous matrix and vector operations concurrently. This parallel processing capability is essential for training complex models within a reasonable timeframe. For this study, the Nvidia RTX A4500 was selected. As a mid-tier GPU, this model balances performance and cost. It is equipped with 20 GB of VRAM, allowing it to handle relatively large batch sizes with the models used in this study. Training sessions utilize batch sizes of 512 and 1024, while for inferences tasks (validation set and backtesting), larger batch sizes of 2048 are employed. This increase in batch size during inference is feasible due to the reduced memory requirement, as there is no need to maintain gradient information for backpropagation. Additionally, this GPU features 280 Tensor Cores that are specifically tailored for efficient execution of 16-bit floating point calculations (see the next section), significantly bolstering its capabilities for deep learning applications.
+
+By integrating a second GPU into the system, throughput can be almost doubled. This was achieved using the mirrored strategy, where each GPU holds a replica of the model. The approach entails diving the batches into two halves, with each GPU processing one half independently. Subsequently, the gradients calculated by each GPU are exchanged between the devices, and their averages are computed. These averaged gradients are then used by each GPU to update their respective model replicas, ensuring they remain identical throughout training. It is important to note that the GPUs should be of the same model as the step time is determined by the slowest device. A typical issue with this method is bandwidth saturation, where the rate of data transfer between GPUs becomes a bottleneck. However, in this configuration, where only two GPUs are used and both possess high memory bandwidth, this effect is negligible. Due to a bug in TensorFlow, its MirroredStrategy implementation fails to yield improvements in many cases, including the models used in this study. As a workaround, MultiWorkerMirroredStrategy is used instead*.
+
+256 GB of RAM was purchased to comfortably fit the 156 GB dataset within memory. This setup allows for the entire dataset to be loaded into memory at the beginning of each session in about 5 minutes, thereby circumventing the necessity of streaming data during training. Such an arrangement significantly accelerates the training process by virtually eliminating the time spent by the GPUs waiting for data input. As detailed in the Profiling section, the proportion of time spent by the GPUs waiting for input during each training step is 0.0%. 
+
+***
+
+*https://github.com/tensorflow/tensorflow/issues/41898
+
+## Software
+
+ 
+TensorFlow provides various tools to facilitate faster training. The @tf.function decorator accelerates the execution of the code it decorates by converting Python functions into highly optimized computational graphs. This involves eliminating unnecessary operations, merging multiple operations and optimizing execution order among others. Furthermore, TensorFlow identifies opportunities for parallelism and reduces overhead by executing the graph directly in C++. With custom_loop.py, critical functions such as the training step, validation step, and metric calculations are optimize using the @tf.function decorator to leverage these enhancements.
+
+Accelerated linear algebra (XLA) is used to further optimize the computational graph. XLA improves performance primarily through the fusion of GPU kernels, reducing overhead associated with kernel launches. Additionally, by enabling intermediate computational results to be shared directly between operations within the fused kernel, rather than being written to and from memory, XLA substantially reduces memory bandwidth usage, leading to improved GPU utilization.  However, a notable challenge with XLA is its tendency to increase the memory footprint, which can lead to out-of-memory (OOM) errors, particularly with the larger transformer models used in this study. To mitigate this, XLA compilation is disabled for the softmax operation in the multi-head attention layers. This approach effectively breaks down long kernels into short segments, reducing their memory footprints. This selective disabling strikes a balance, mitigating memory constraints while still capitalizing on XLA’s performance optimizations. 
+ 
+TensorFlow’s mixed precision training improves performance by utilizing both FP16 (16-bit floating point) and FP32 (32-bit floating point) operations during training, as opposed to the default policy that uses only FP32. This method can potentially yield performance improvements exceeding 3x*. Using FP16 speeds training for several reasons. First, since it requires half the amount of memory compared to FP32, larger batches can fit into memory, promoting more extensive parallelization. As an added benefit, FP16 use less memory bandwidth, diminishing the time required for memory access. As alluded to earlier, the RTX A4500 includes Tensor Cores, which are specifically designed to excel at FP16 matrix multiplication. To utilize Tensor Cores, the dimensions of most tensors must be multiples of 8. To satisfy this requirement, the number of neurons in RNN and dense layers, and filters in Conv1D layers are always set to adhere to this rule. As a result, each FP16 operation is executed considerably faster than its FP32 counterpart. 
+
+Since FP16 has a smaller numerical range compared to FP32, numerical underflow can occur in gradient computations. This is mitigated through the use of loss scaling, which involves scaling up the loss by a certain factor during the forward pass in order to increase the magnitude of the gradient values. After the backward pass, the gradients are scaled down by the same factor, correcting their magnitudes. Finally, the gradients are cast to FP32 for the optimizer to update the model weights with more precise values. While many calculations are performed at a lower precision, the performance of models trained using mixed precision is unaffected. However, it is important to note that the inputs to any softmax function are converted to FP32 to ensure numerical stability. To accommodate this, a customized version of the multi-head attention layer is used, which internally utilizes FP32 for its softmax activations. 
+
+***
+
+*https://www.tensorflow.org/guide/mixed_precision
+
+## Profiling
+
+TensorBoard includes a powerful profiling tool that provides an in-depth analysis of model performance and resource utilization. It offers a comprehensive breakdown of the time and resources consumed by each operation within the model, enabling the identification of performance bottlenecks. Using this tool, several inefficiencies were corrected, optimizing the training process substantially. The profiling tool generates a step-time graph, as shown in the figure. This provides a breakdown of the time spent over the steps profiled. A high device *compute time* is indicative of efficient utilization of the GPU’s capabilities. The figure (left) presents the step time of one of the larger transformer models tested in this study. With device compute representing 89.4% of the step time, it is concluded that minimal time is spent idling. For most models however, *kernel launch*, or the time spent preparing and delivering kernels to the GPUs, makes up a much larger portion of the step time. This is especially the true for simpler models, consisting of less parameters, and models that use a batch size of 512 rather than 1024. In both cases, fewer calculations are performed per kernel launch, leading to greater overhead costs. As expected, no time is spent waiting for inputs, since the entire dataset fits into RAM (the computer’s main memory) and the majority of processing is done beforehand. 
+
+The TensorFlow Stats page complements these insights with a pie chart illustrating the self-time on both the device (GPU and host (CPU), as observed in the figure (right). It verifies that the majority of the model leverages XLA compilation (indicated in blue), except for the softmax computation within the multi-head attention layers (yellow). An idle time of 36.3% on the device might appear significant, yet it is indicative of efficient processing. Moreover, the host is idle for 90.9% of the time, which is advantageous as it suggests that the GPU operations are not bottlenecked by CPU processing delays. 
+
+<table border="0">
+  <tr>
+    <td>
+      <img src="https://github.com/d-stprix/dl-trade-model-excerpts/blob/main/img/step_time.png" width="500" />
+    </td>
+    <td>
+      <img src="https://github.com/d-stprix/dl-trade-model-excerpts/blob/main/img/pie_chart.png" width="600" />
+    </td>
+  </tr>
+</table>
+
+Although not the primary focus, the profiler also provides information on the memory footprint as shown below.  This can be used by the developer to estimate the maximum model complexity and batch size that can fit in VRAM.
+
+<p align="center">
+  <img src="https://github.com/d-stprix/dl-trade-model-excerpts/blob/main/img/memory_breakdown.png" width="700" />
+</p>
+
+The most powerful tool provided by the TensorBoard profiler is the trace view. This provides a record of the timing and order of operations executed on both the CPU and GPUs within a step, allowing the developer to identify and resolve potential bottlenecks. The figure shows the trace of the two GPUs corresponding to the first profiled step for the same transformer model. Each task category is labelled on the left side of the image, where the profile for GPU1 is below the one for GPU0. The most important category is MemcpyD2H. When there are few gaps between MemcpyD2H blocks, the GPUs are operating efficiently. It appears that due to a larger workload and a small gap in the stream, GPU0 finishes after GPU1, resulting in the latter idling. This inefficiency is likely due to TensorFlow’s implementation and unfortunately cannot be eliminated. During development, TensorFlow’s MirroredStrategy was initially used but was replaced with MultiWorkerMirroredStrategy due to substantial gaps in this stream. TensorFlow and XLA Ops are distinguished; providing further confirmation that the softmax function is not compiled with XLA. Toward the end of the step, data transfer between the devices and the optimization process can also be seen. Overall, this trace demonstrates that the GPUs are utilized by a reasonable amount.
+
+<p align="center">
+  <img src="https://github.com/d-stprix/dl-trade-model-excerpts/blob/main/img/trace.png" width="1000" />
+</p>
