@@ -31,7 +31,7 @@ Phase 3: This phase’s beginning is marked by the activation of the learning ra
 
 It is crucial to find a suitable learning rate for the model to efficiently converge to the optimal solution. A high learning rate accelerates training, but risks overshooting the minimum and may cause training to diverge. Conversely, a low learning rate may slow down training excessively and increases the chance of converging at a local minimum.  Generally, the learning rate is set to drop incrementally after each step or epoch to balance these concerns. In this study, a modified approach is adopted. Through experimentation, 2e-4 was established as the initial learning rate.
 
-Since Smith’sx findings suggests that a cyclical learning rate can enhance performance while shortening the time spent training, a scheduler that exponentially decays the learning rate while introducing oscillations is used. As seen in the figure, this is applied during phase 3. The pattern is best understood by first examining the logarithm of the learning rate, η. This function contains linear and sinusoidal components:
+Since Smith’s* findings suggests that a cyclical learning rate can enhance performance while shortening the time spent training, a scheduler that exponentially decays the learning rate while introducing oscillations is used. As seen in the figure, this is applied during phase 3. The pattern is best understood by first examining the logarithm of the learning rate, η. This function contains linear and sinusoidal components:
 
 $`\log \eta(t) = -at + b \cos\left(\frac{2\pi t}{P}\right)`$
 
@@ -48,6 +48,10 @@ where tstart is the first timestep of phase 3. Finally, η is defined as:
 $`\eta_t = lr_{1_{t}} \times lr_{1_{t}}`$
 
 The learning rate scheduling algorithm, which is implemented using the AdjustLR callback, is designed to adjust η at a rate that is proportional to the batch size. In other words, if the batch size is halved then the learning rate decay and oscillation frequency with respect to the timestep are also halved. 
+
+***
+
+*Smith, L. N., "Cyclical Learning Rates for Training Neural Networks," 2017 IEEE Winter Conference on Applications of Computer Vision (WACV), Santa Rosa, CA, 2017, pp. 464-472.
 
 ## Early Stopping
 
