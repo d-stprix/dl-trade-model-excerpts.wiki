@@ -1,5 +1,3 @@
-# Dataset Creation
-
 A preliminary dataset is constructed with a different algorithm. This includes an intraday sequence, a daily sequence, and an array of constant values for each trade instance. Both sequences include the price and volume, while the intraday sequence also includes technical indicators such as the MACD and RSI.  intraday_data.py processes this dataset to create a final version and saves it as an 155GB NPZ file (while slower than feather files, NPZs allow the storage of multiple high-dimensional Numpy arrays in one location).  The module also produces smaller datasets consisting of 100,000 and 10,000 instances to accommodate faster testing of the training algorithm. 
 
 The dataset is divided into training (80%), validation (10%), and test (10%) sets. To avoid training using future data, the entry times for all trades in the training set occur before the validation trades, which in turn occur before the test sets. During each training session, this file is loaded into memory and the arrays are wrapped by tf.data.Dataset objects using the tf.data API, which is computationally inexpensive. 
